@@ -1,8 +1,14 @@
 // Small canvas chart helpers: line chart (with hover), grouped bar chart. No libraries, works offline.
-export const COLORS = { accent: '#f0b429', blue: '#58a6ff', green: '#3fb950', red: '#f85149', purple: '#bc8cff', muted: '#8b949e' };
-const GRID = '#2a313c'; const TEXT = '#8b949e';
+// Colours come from the CSS design tokens, so the charts follow the dark/light theme.
+const css = (name, fallback) => (typeof document === 'undefined' ? fallback : getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback);
+export const COLORS = {
+  get accent() { return css('--c-accent', '#f0b429'); }, get blue() { return css('--c-blue', '#58a6ff'); }, get green() { return css('--c-green', '#3fb950'); },
+  get red() { return css('--c-red', '#f85149'); }, get purple() { return css('--c-purple', '#bc8cff'); }, get muted() { return css('--chart-text', '#8b949e'); },
+};
+let GRID = '#2a313c'; let TEXT = '#8b949e';
 
 function setup(canvas, h) {
+  GRID = css('--chart-grid', GRID); TEXT = css('--chart-text', TEXT);
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth || (canvas.parentElement && canvas.parentElement.clientWidth) || 600;
   canvas.style.height = h + 'px'; canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
@@ -38,7 +44,7 @@ export function lineChart(canvas, series, opts = {}) {
     g.clearRect(0, 0, w, h); g.font = '12px system-ui, Arial, sans-serif'; g.lineWidth = 1;
     g.strokeStyle = GRID; g.fillStyle = TEXT; g.textAlign = 'right';
     niceTicks(yMin, yMax, 4).forEach((v) => { const y = sy(v); g.beginPath(); g.moveTo(L, y); g.lineTo(w - Rr, y); g.stroke(); g.fillText(yFmt(v), L - 6, y + 4); });
-    const nx = opts.xTicks || 4;
+    const nx = opts.xTicks || (w < 420 ? 2 : w < 640 ? 3 : 4);
     for (let i = 0; i <= nx; i++) {
       const v = xMin + ((xMax - xMin) * i) / nx;
       g.textAlign = i === 0 ? 'left' : i === nx ? 'right' : 'center';           // keep the first and last label inside the chart
@@ -94,7 +100,7 @@ export function barChart(canvas, cats, groups, opts = {}) {
       const v = s.values[i] || 0; const x = L + i * slot + slot * 0.1 + gi * bw;
       g.fillStyle = s.color; g.fillRect(x, sy(v), bw - 1, h - B - sy(v));
     });
-    g.fillStyle = TEXT; g.textAlign = 'center'; g.fillText(c, L + i * slot + slot / 2, h - 7);
+    if (slot > 36 || i % 2 === 0) { g.fillStyle = TEXT; g.textAlign = 'center'; g.fillText(c, L + i * slot + slot / 2, h - 7); }
   });
   g.textAlign = 'left';
   let lx = L;

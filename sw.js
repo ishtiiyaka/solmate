@@ -1,11 +1,11 @@
 // Service worker: caches the app files so the app opens instantly and also with no internet.
 // Live data (MQTT / WebSocket) is not touched by this file.
 // IMPORTANT: change VERSION every time you change any app file, otherwise phones keep the old copy.
-const VERSION = 'solmate-v1.0.0';
+const VERSION = 'solmate-v1.0.2';
 const SHELL = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
   'js/app.js', 'js/core.js', 'js/link.js', 'js/store.js', 'js/settings.js', 'js/wizard.js', 'js/history.js', 'js/historyview.js',
-  'js/sun.js', 'js/charts.js', 'js/analysis.js', 'js/demodata.js', 'js/events.js', 'js/mapview.js', 'js/care.js', 'js/security.js', 'js/diag.js',
+  'js/sun.js', 'js/charts.js', 'js/analysis.js', 'js/demodata.js', 'js/events.js', 'js/mapview.js', 'js/care.js', 'js/security.js', 'js/diag.js', 'js/design.js',
   'vendor/mqtt.min.js', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
 ];
 
