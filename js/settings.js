@@ -31,19 +31,6 @@ export function initSettings() {
     location.reload();
   };
   $('advToggle').onchange = () => $('advBox').classList.toggle('hidden', !$('advToggle').checked);
-  $('gpsBtn').onclick = () => {
-    if (!navigator.geolocation) return toast('Location is not available on this device', 'bad');
-    navigator.geolocation.getCurrentPosition(
-      (p) => {
-        document.querySelector('[data-s="location.lat"]').value = p.coords.latitude.toFixed(4);
-        document.querySelector('[data-s="location.lon"]').value = p.coords.longitude.toFixed(4);
-        $('tzSel').value = Intl.DateTimeFormat().resolvedOptions().timeZone;
-        toast('Location filled in. Press Save.', 'ok');
-      },
-      () => toast('Could not get location (needs HTTPS or localhost, and permission)', 'bad'),
-      { timeout: 10000 });
-  };
-
   on('applied', onApplied);
   on('calibdone', refreshCalibInfo);
   on('limits', fillForm);
@@ -60,8 +47,8 @@ function fillForm() {
   document.querySelectorAll('[data-s]').forEach((el) => { el.value = S.getPath(state.settings, el.dataset.s) ?? ''; el.classList.remove('bad'); });
   $('revLocal').textContent = state.settings.rev;
   $('mixedNote').textContent = location.protocol === 'https:'
-    ? 'This page is served over HTTPS. The cloud URL must be wss://. The direct local link (ws://) is blocked by the browser here; use the cloud, or open the app from the local http:// address.'
-    : 'This page is served over HTTP, so the direct local link works. Installing as an app and the cloud broker need HTTPS (GitHub Pages).';
+    ? 'Phone and ESP32 must be on the same Wi-Fi or hotspot. Chrome asks once to connect to devices on your local network: choose Allow. iPhone browsers do not allow this link.'
+    : 'This page is served over HTTP: the direct link works, but installing the app and phone location need the https address (GitHub Pages).';
   $('setErrors').textContent = '';
 }
 
@@ -83,16 +70,20 @@ function checkForm(s) {
   return errs.length === 0;
 }
 
+// "192.168.1.60" is enough: ws:// and the port are added
+const fullUrl = (u) => { if (!u) return ''; const x = /^wss?:\/\//i.test(u) ? u : 'ws://' + u; return /^wss?:\/\/[^/:]+\/?$/i.test(x) ? x.replace(/\/$/, '') + ':8081' : x; };
+
 function saveConnection() {
   const c = {};
   document.querySelectorAll('[data-c]').forEach((el) => { c[el.dataset.c] = el.type === 'checkbox' ? el.checked : el.value.trim(); });
+  c.localUrl = fullUrl(c.localUrl);
   const okUrl = (u) => !u || /^wss?:\/\/.+/i.test(u);
   if (!okUrl(c.cloudUrl) || !okUrl(c.localUrl)) return toast('URLs must start with ws:// or wss://', 'bad');
-  state.conn = c; saveConn(); link.start(c);
+  state.conn = c; saveConn(); fillForm(); link.start(c);
   toast('Connection saved. Reconnecting...', 'ok');
 }
 
-async function publish() {
+export async function publish() {
   const s = readForm();
   if (!checkForm(s)) return;
   if (!link.route) return toast('No connection to the device or broker', 'bad');

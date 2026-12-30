@@ -11,6 +11,10 @@ const LOCAL_FRESH_MS = 6000;      // local counts as usable if it delivered some
 const LOCAL_DEAD_MS = 15000;      // silent this long: drop the socket and reconnect
 const AUTH_RE = /not authori|bad user|bad username|credential|unauthori/i;
 
+// An HTTPS page may open ws:// only to an address the browser can see is local (Chrome asks the user for permission).
+const isLocalHost = (url) => { try { const h = new URL(url).hostname; return h === 'localhost' || h.endsWith('.local') || /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)[\d.]+$/.test(h); } catch { return false; } };
+const HTTPS_HELP = 'This browser blocks a direct link from the https page. Use Chrome on Android (allow "local network" when asked), or open the app from a laptop at http://<laptop-ip>:8000.';
+
 const parse = (p) => {
   const t = typeof p === 'string' ? p : new TextDecoder().decode(p);
   try { return JSON.parse(t); } catch { return t; }
@@ -121,8 +125,8 @@ export class Link {
   startLocal() {
     const c = this.conn;
     if (!c.localEnabled || !c.localUrl) return this.setLocal('off');
-    if (location.protocol === 'https:' && c.localUrl.startsWith('ws://'))
-      return this.setLocal('blocked', 'Browsers block ws:// from an HTTPS page. Open the app from the local http:// address.');
+    if (location.protocol === 'https:' && c.localUrl.startsWith('ws://') && !isLocalHost(c.localUrl))
+      return this.setLocal('blocked', 'From the https page the address must be a local one, for example ws://192.168.1.60:8081');
     this.backoff = 2000;
     this.openLocal();
   }
@@ -131,17 +135,17 @@ export class Link {
     this.local.attempt++;
     this.setLocal('connecting');
     let ws;
-    try { ws = new WebSocket(this.conn.localUrl); } catch (e) { return this.retryLocal(String(e.message || e)); }
+    try { ws = new WebSocket(this.conn.localUrl); } catch (e) { return e && e.name === 'SecurityError' ? this.setLocal('blocked', HTTPS_HELP) : this.retryLocal(String(e.message || e)); }
     this.ws = ws;
-    const giveUp = setTimeout(() => { try { ws.close(); } catch { /* ignore */ } }, 4000);
-    ws.onopen = () => { clearTimeout(giveUp); this.backoff = 2000; this.local.attempt = 0; this.local.lastRx = Date.now(); this.setLocal('up'); };
+    const giveUp = setTimeout(() => { try { ws.close(); } catch { /* ignore */ } }, location.protocol === 'https:' && !this.localOnce ? 30000 : 4000);   // first time on https: leave time to answer Chrome's permission question
+    ws.onopen = () => { this.localOnce = true; clearTimeout(giveUp); this.backoff = 2000; this.local.attempt = 0; this.local.lastRx = Date.now(); this.setLocal('up'); };
     ws.onmessage = (e) => {
       let m; try { m = JSON.parse(e.data); } catch { return; }
       if (!m || typeof m.topic !== 'string') return;
       this.local.lastRx = Date.now();
       this.rx(m.topic, m.payload, 'local');
     };
-    ws.onclose = () => { clearTimeout(giveUp); if (this.ws === ws) { this.ws = null; this.retryLocal(); } };
+    ws.onclose = () => { clearTimeout(giveUp); if (this.ws === ws) { this.ws = null; this.retryLocal(location.protocol === 'https:' && !this.localOnce ? 'If Chrome asked about devices on your local network, choose Allow (site settings > Local network).' : ''); } };
     ws.onerror = () => { /* onclose follows */ };
   }
 

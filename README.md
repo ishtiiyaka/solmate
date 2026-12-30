@@ -1,4 +1,6 @@
-# SolMate App v1.0 (Weeks 1-10)
+# SolMate App v1.1 (Demo 1: real tracker, motor M2)
+
+**Setting up the real tracker: read [docs/DEMO1.md](docs/DEMO1.md).** Firmware is in `firmware/`. The simulator (`start.bat`) is only for testing without hardware.
 
 Phone-friendly web app for the SolMate dual-axis solar tracker. Plain HTML/CSS/JavaScript modules, no build step. Works with a simulator now and with the real ESP32 later (same messages).
 
@@ -48,6 +50,9 @@ python sim\inject.py gps 200 | gpsback | nogps | gpson | dirty | cleanpanel | mi
 | `js/settings.js`, `js/wizard.js` | Settings, publish to device, calibration wizard |
 | `js/history.js`, `js/historyview.js`, `js/analysis.js`, `js/charts.js`, `js/sun.js`, `js/demodata.js` | History storage, Charts tab, energy/gain/soiling maths, canvas charts, sun position, demo data |
 | `js/events.js`, `js/mapview.js`, `js/care.js` | Event log and alerts, map and GPS, cleaning/soiling/weather |
+| `js/suntime.js`, `js/place.js` | Sun simulation, go to a time of day, motor speed, start point; phone location |
+| `firmware/stm32_tracker/`, `firmware/esp32_bridge/` | Motor control and sun tracking; Wi-Fi bridge and power measurement |
+| `serve.bat` | Serves the app on the local network without the simulator |
 | `js/security.js`, `js/diag.js` | PIN lock and encryption, link test and diagnostics |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Installable app and offline start |
 | `vendor/mqtt.min.js` | mqtt.js 5.10.1 stored locally so the app works with no internet |

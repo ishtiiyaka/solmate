@@ -7,8 +7,9 @@ export const $ = (id) => document.getElementById(id);
 export const OFFLINE_AFTER_MS = 10000;          // no telemetry for 10 s = device offline
 export const link = new Link();
 
+S.migrate();
 export const state = {
-  conn: S.load('conn', S.CONN_DEFAULTS),
+  conn: S.SIM ? { ...S.SIM_CONN } : S.load('conn', S.CONN_DEFAULTS),
   settings: S.load('settings', S.DEVICE_DEFAULTS),
   presets: S.loadPresets(),
   histEvery: Number(localStorage.getItem('solmate.histEvery')) || 30,
@@ -38,19 +39,26 @@ export function isOnline() {
   return dev.live && dev.lastSeen > 0 && Date.now() - dev.lastSeen < OFFLINE_AFTER_MS && dev.status !== 'offline';
 }
 
+export const faultText = (f) => ({ stm32_silent: 'The motor board (STM32) does not answer the ESP32. Check its power, the two signal wires and GND.', stall: 'The motor stalled.' }[f] || `Fault: ${f || 'unknown'}.`);
+export const elLocked = () => !!(dev.tel && dev.tel.el_locked);          // motor M2 is switched off in the firmware
+export const azLocked = () => !!(dev.tel && dev.tel.az_locked);          // motor M1 is switched off in the firmware
+export const axisLocked = (axis) => (axis === 'el' ? elLocked() : azLocked());
+export const mainAxis = () => (azLocked() ? 'el' : 'az');                // the axis of the start point panel
+
 // What may the user do right now? One place decides, every screen uses it.
 export function controlState() {
   const t = dev.tel || {};
-  if (!link.route) return { modeOk: false, manual: false, level: 'bad', why: 'No connection. Check Settings > Connection.' };
+  if (!link.route) return { modeOk: false, manual: false, level: 'bad', why: state.conn.localUrl || state.conn.cloudUrl ? 'No connection. Check Settings > Connection.' : 'Not connected yet. Enter the ESP32 address in Settings > Connection.' };
   if (!isOnline()) return { modeOk: false, manual: false, level: 'warn', why: 'Device is offline. Controls are disabled.' };
   if (state.locked) return { modeOk: false, manual: false, level: 'warn', why: 'The app is locked. Enter your PIN to control the tracker.' };
   if (state.readOnly) return { modeOk: false, manual: false, level: 'info', why: 'Read-only mode is on. Turn it off in Settings > Security to control the tracker.' };
   if (t.estop) return { modeOk: false, manual: false, level: 'bad', why: 'Emergency stop is active.' };
-  if (t.mode === 'fault') return { modeOk: false, manual: false, level: 'bad', why: `Fault: ${t.fault || 'unknown'}. Controls are disabled.` };
+  if (t.mode === 'fault') return { modeOk: false, manual: false, level: 'bad', why: `${faultText(t.fault)} Controls are disabled.` };
   if (t.mode === 'local') return { modeOk: false, manual: false, level: 'warn', why: 'Device is in LOCAL control (switch on the unit). App controls are disabled.' };
   if (t.mode === 'stow') return { modeOk: true, manual: false, level: 'warn', why: 'Stowed in the safe position (storm mode). Press Resume when the weather is safe.' };
   if (t.mode === 'auto') return { modeOk: true, manual: false, level: 'info', why: 'Auto mode is tracking the sun. Switch to Manual to move it yourself.' };
-  return { modeOk: true, manual: true, level: 'ok', why: '' };
+  if (t.homed === false) return { modeOk: true, manual: false, setup: true, level: 'warn', why: 'Set the start point first (Start point, below). After a power-up the tracker does not know where it is.' };
+  return { modeOk: true, manual: true, setup: true, level: 'ok', why: '' };
 }
 
 export const diagLog = [];
@@ -87,7 +95,7 @@ let recordAt = 0;
 function record(t) {
   if (Date.now() - recordAt < state.histEvery * 1000) return;
   recordAt = Date.now();
-  H.add({ ts: Date.now(), p: t.power_w, v: t.voltage_v, i: t.current_a, az: t.az_deg, el: t.el_deg, t: t.temp_c, m: t.mode,
+  H.add({ ...(t.source === 'simulator' ? { src: 'sim' } : {}), ts: Date.now(), p: t.power_w, v: t.voltage_v, i: t.current_a, az: t.homed === false ? undefined : t.az_deg, el: t.homed === false ? undefined : t.el_deg, m: t.mode,
     pf: t.fixed_power_w, g: t.irradiance_wm2 });
 }
 
@@ -99,6 +107,9 @@ const REASONS = {
   not_manual: 'Switch to Manual first', out_of_limits: 'Outside the travel limits', bad_args: 'Device rejected the values',
   bad_mode: 'Unknown mode', incomplete_marks: 'Mark all four end stops first', not_started: 'Calibration not started',
   unknown_cmd: 'Device does not know this command', wind_high: 'Wind is still too strong', stowed: 'The tracker is stowed. Press Resume first',
+  set_start_first: 'Set the start point first (Control > Start point)', time_not_set: 'The tracker clock is not set yet. Wait a few seconds and try again',
+  m2_locked: 'Elevation motor M2 is locked', m1_locked: 'Azimuth motor M1 is locked', stm32_silent: 'The motor board (STM32) did not answer. The command was NOT confirmed',
+  too_close: 'Move at least 20 mm away from the start point first', rejected: 'The tracker refused the command',
   low_water: 'Cleaning water is too low', busy: 'A cleaning cycle is already running', locked: 'The app is locked or read-only',
 };
 let lastRejectToast = 0;
@@ -153,13 +164,14 @@ export async function resetEstop() {
 const jogStops = new Set();
 export function stopJogs() { jogStops.forEach((f) => f(true)); }
 
-export function attachJog(container) {
+export function attachJog(container, { setup = false } = {}) {
   container.querySelectorAll('.jogbtn').forEach((btn) => {
-    const axis = btn.dataset.axis; const dir = Number(btn.dataset.dir);
+    const axis = () => btn.dataset.axis; const dir = Number(btn.dataset.dir);
     let timer = null; let n = 0;
+    const allowed = (cs) => (setup ? cs.setup : cs.manual) && !axisLocked(axis());
     const beat = () => {
-      if (!controlState().manual) return stop(true);         // state changed while held: stop at once
-      link.send('cmd/jog', { axis, dir, seq: n++ });
+      if (!allowed(controlState())) return stop(true);       // state changed while held: stop at once
+      link.send('cmd/jog', { axis: axis(), dir, seq: n++, ...(setup ? { setup: true } : {}) });
     };
     const stop = (send) => {
       if (timer === null) return;
@@ -170,7 +182,7 @@ export function attachJog(container) {
     btn.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       const cs = controlState();
-      if (!cs.manual) return toast(cs.why || 'Controls are disabled', 'bad');
+      if (!allowed(cs)) return toast(cs.why || (axis() === 'el' ? REASONS.m2_locked : REASONS.m1_locked), 'bad');
       try { btn.setPointerCapture(e.pointerId); } catch { /* ignore */ }
       btn.classList.add('active'); beat(); timer = setInterval(beat, 200);
     });
@@ -206,22 +218,24 @@ export async function gotoWithConfirm(az, el, label = 'this position') {
   const cs = controlState();
   if (!cs.manual) return toast(cs.why || 'Controls are disabled', 'bad');
   const L = state.settings.limits; const T = state.settings.thresholds;
-  if (az < L.az_min || az > L.az_max || el < L.el_min || el > L.el_max)
+  const useAz = !azLocked(); const useEl = !elLocked();        // a locked motor is left out of the command
+  if ((useAz && (az < L.az_min || az > L.az_max)) || (useEl && (el < L.el_min || el > L.el_max)))
     return toast(`${label} is outside the travel limits`, 'bad');
   const t = dev.tel || {};
-  const daz = Math.abs(az - (t.az_deg ?? az)); const del = Math.abs(el - (t.el_deg ?? el));
+  const daz = useAz ? Math.abs(az - (t.az_deg ?? az)) : 0; const del = useEl ? Math.abs(el - (t.el_deg ?? el)) : 0;
+  const both = (a, e) => [useAz && `Az ${a}\u00b0`, useEl && `El ${e}\u00b0`].filter(Boolean).join(', ');
   if (daz > T.confirm_az || del > T.confirm_el) {
-    const ok = await confirmDlg('Large move', `Move to Az ${az}\u00b0, El ${el}\u00b0 (${label})?\nChange: Az ${daz.toFixed(0)}\u00b0, El ${del.toFixed(0)}\u00b0. Keep clear of the tracker.`, 'Move');
+    const ok = await confirmDlg('Large move', `Move to ${both(az, el)} (${label})?\nChange: ${both(daz.toFixed(0), del.toFixed(0))}. Keep clear of the tracker.`, 'Move');
     if (!ok) return;
   }
-  const r = await command('cmd/goto', { az, el }, { qos: 1 });
+  const r = await command('cmd/goto', { ...(useAz ? { az } : {}), ...(useEl ? { el } : {}) }, { qos: 1 });
   if (r.ok) toast(`Moving to ${label}`, 'ok');
 }
 
 export async function stowNow() {
   const cs = controlState();
   if (!cs.modeOk && (dev.tel || {}).mode !== 'stow') return toast(cs.why || 'Not available now', 'bad');
-  if (!(await confirmDlg('Move to the safe position?', 'The tracker will move to its storm (stow) position and stop tracking until you press Resume.', 'Stow'))) return;
+  if (!(await confirmDlg('Move to the safe position?', 'The tracker moves to its start end (0 mm) and stops tracking until you press Resume.', 'Stow'))) return;
   const r = await command('cmd/stow', {}, { qos: 1 });
   if (r.ok) toast('Stowing...', 'ok');
 }

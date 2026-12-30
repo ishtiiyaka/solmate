@@ -1,12 +1,12 @@
 // Settings, presets and validation. Everything is kept in localStorage on this phone/laptop.
-export const VERSION = '1.0.0';
+export const VERSION = '1.1.1';
 export const PREFIX = 'solmate/unit1';
 
 export const CONN_DEFAULTS = {
-  cloudUrl: 'ws://localhost:9001',      // dev broker from Week 1. Change to wss://<cluster>.s1.hivemq.cloud:8884/mqtt
+  cloudUrl: '',                         // optional: wss://<address>:8084/mqtt (EMQX). Empty = cloud off
   cloudUser: '',
   cloudPass: '',
-  localUrl: 'ws://localhost:8081',      // simulator's ESP32-style link. Real device: ws://<esp32-ip>:8081
+  localUrl: '',                         // the ESP32: ws://<address it prints>:8081
   localEnabled: true,
 };
 
@@ -14,13 +14,32 @@ export const DEVICE_DEFAULTS = {
   rev: 0,
   location: { lat: 31.5204, lon: 74.3587, tz: 'Asia/Karachi' },
   limits: { az_min: 90, az_max: 270, el_min: 5, el_max: 85 },
-  thresholds: { confirm_az: 30, confirm_el: 20, wind_stow_ms: 12, low_water_pct: 20, mismatch_deg: 5, overcurrent_a: 5,
-    gps_move_m: 50, clean_interval_days: 14, soil_threshold_pct: 95, panel_rated_w: 300 },
+  thresholds: { confirm_az: 30, confirm_el: 20, wind_stow_ms: 12, low_water_pct: 20, mismatch_deg: 5, overcurrent_a: 20,
+    gps_move_m: 50, clean_interval_days: 14, soil_threshold_pct: 95, panel_rated_w: 310 },
   pid: { az: { kp: 1.0, ki: 0.0, kd: 0.0 }, el: { kp: 1.0, ki: 0.0, kd: 0.0 } },
 };
 
 export const NOTIFY_DEFAULTS = { enabled: true, sound: true, vibrate: true, minSev: 'warn' };
 export const SEC_DEFAULTS = { on: false, salt: '', hash: '', salt2: '', iters: 150000, idleMin: 5, tries: 0, until: 0 };
+
+// The address bar option ?sim=1 (used by run_all.py) talks to the simulator on this computer for this visit only.
+export const SIM = new URLSearchParams(location.search).get('sim') === '1';
+export const SIM_CONN = { cloudUrl: `ws://${location.hostname}:9001`, cloudUser: '', cloudPass: '', localUrl: `ws://${location.hostname}:8081`, localEnabled: true };
+
+// One time, when coming from v1.0: old defaults pointed at the simulator and at a 5 A / 300 W test panel.
+export function migrate() {
+  try {
+    if (localStorage.getItem('solmate.v11')) return;
+    const c = load('conn', CONN_DEFAULTS); const s = load('settings', DEVICE_DEFAULTS); const last = load('last', {});
+    if (/\/\/(localhost|127\.0\.0\.1):9001/.test(c.cloudUrl)) c.cloudUrl = '';
+    if (/\/\/(localhost|127\.0\.0\.1):8081/.test(c.localUrl)) c.localUrl = '';
+    if (s.thresholds.overcurrent_a === 5) s.thresholds.overcurrent_a = 20;
+    if (s.thresholds.panel_rated_w === 300) s.thresholds.panel_rated_w = 310;
+    save('conn', c); save('settings', s);
+    if (last.tel && last.tel.source === 'simulator') localStorage.removeItem('solmate.last');
+    localStorage.setItem('solmate.v11', '1');
+  } catch { /* storage blocked: defaults are used */ }
+}
 
 export const DEFAULT_PRESETS = [
   { name: 'Stow', az: 180, el: 10 },

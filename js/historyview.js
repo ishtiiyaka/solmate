@@ -19,6 +19,16 @@ export function initHistoryView() {
   $('hCsv').onclick = exportCsv; $('hDaily').onclick = exportDaily; $('hFile').onchange = importCsv;
   $('hDemo').onclick = loadDemo; $('hDemoDel').onclick = deleteDemo;
   $('hClear').onclick = async () => { if (await confirmDlg('Delete history?', 'All stored samples on this device will be removed (events and the cleaning log are kept).', 'Delete')) { await H.clearStore('samples'); refreshHistory(); toast('History deleted'); } };
+  // readings saved before the first contact with the real tracker came from the simulator
+  const since = () => Number(localStorage.getItem('solmate.realSince')) || 0;
+  const old = (x) => !x.src && x.ts < since(); 
+  const showOld = async () => { if (!since() || !H.ready()) return; const b = await H.bounds(); $('hOld').classList.toggle('hidden', !(b.first && b.first < since())); };
+  on('telemetry', (t) => { if (t.source === 'esp32' && !since()) { localStorage.setItem('solmate.realSince', Date.now() - 1000); showOld(); } });
+  $('hOld').onclick = async () => {
+    if (!(await confirmDlg('Delete old test readings?', `Removes samples and events saved before the first contact with the real tracker (${fmt(since())}). They came from the simulator.`, 'Delete'))) return;
+    const n = await H.deleteWhere('samples', (x) => old(x) || x.src === 'sim'); await H.deleteWhere('events', (x) => x.ts < since()); emit('imported'); toast(`${n} old samples deleted`); refreshHistory(); $('hOld').classList.add('hidden');
+  };
+  showOld();
   setInterval(() => { if (active()) refreshHistory(); }, 30000);
   on('limits', () => { if (active()) refreshHistory(); });
 }
@@ -41,7 +51,6 @@ function drawMain(rows) {
   if (m === 'power') series = [{ name: 'Tracker W', color: COLORS.accent, pts: pts('p') }, { name: 'Fixed panel W', color: COLORS.blue, pts: pts('pf'), dashed: true }];
   else if (m === 'voltage') series = [{ name: 'Voltage V', color: COLORS.green, pts: pts('v') }];
   else if (m === 'current') series = [{ name: 'Current A', color: COLORS.purple, pts: pts('i') }];
-  else if (m === 'temp') series = [{ name: 'Temperature C', color: COLORS.red, pts: pts('t') }];
   else if (m === 'irr') series = [{ name: 'Irradiance W/m2', color: COLORS.accent, pts: pts('g') }];
   else series = [{ name: 'Azimuth', color: COLORS.blue, pts: pts('az') }, { name: 'Elevation', color: COLORS.green, pts: pts('el') }];
   series = series.filter((s) => s.pts.length);
@@ -70,14 +79,17 @@ function drawSun() {
   const ctx = [['Summer (Jun 21)', COLORS.blue, new Date(Date.UTC(y, 5, 21, 7))], ['Winter (Dec 21)', COLORS.purple, new Date(Date.UTC(y, 11, 21, 7))]];
   const series = [{ name: pick === 'today' ? 'Today' : $('sunDay').selectedOptions[0].textContent, color: COLORS.accent, width: 3, pts: path.map((p) => [p.az, p.el]) },
     ...ctx.map(([name, color, d]) => ({ name, color, dashed: true, width: 1.5, pts: sunPath(d, L.lat, L.lon, L.tz, 20).map((p) => [p.az, p.el]) }))];
-  const sunNow = solarPosition(now, L.lat, L.lon); const t = dev.tel; const markers = [];
+  const t = dev.tel; const at = t && t.sim && t.sun_ts ? new Date(t.sun_ts * 1000) : now;      // simulated sun time while a simulation runs
+  const sunNow = solarPosition(at, L.lat, L.lon); const markers = [];
   if (sunNow.el > 0) markers.push({ x: sunNow.az, y: sunNow.el, color: COLORS.accent, label: 'Sun' });
-  if (t && typeof t.az_deg === 'number') markers.push({ x: t.az_deg, y: t.el_deg, color: COLORS.green, label: 'Tracker' });
+  if (t && typeof t.az_deg === 'number' && typeof t.el_deg === 'number') markers.push({ x: t.az_deg, y: t.el_deg, color: COLORS.green, label: 'Tracker' });
   const all = series.flatMap((s) => s.pts.map((p) => p[0])); const ch = lineChart($('cSun'), series, { h: 240, xMin: Math.floor(Math.min(...all) / 10) * 10, xMax: Math.ceil(Math.max(...all) / 10) * 10, yMin: 0, yMax: 90, markers,
     xFmt: (v) => Math.round(v) + '\u00b0', yFmt: (v) => Math.round(v) + '\u00b0' });
   attachHover($('cSun'), $('sunTip'), ch);
   let txt = times ? `Sunrise ${hhmm(times.rise)}, solar noon ${hhmm(times.noon)}, sunset ${hhmm(times.set)}, highest ${times.maxEl.toFixed(1)}\u00b0.` : 'The sun does not rise on this day at this latitude.';
-  if (t && typeof t.az_deg === 'number' && sunNow.el > 0) {
+  if (t && t.el_locked && typeof t.az_deg === 'number' && sunNow.el > 0) txt += ` ${t.sim ? 'Simulated sun' : 'Sun now'}: az ${sunNow.az.toFixed(1)}\u00b0. Tracker azimuth ${t.az_deg.toFixed(1)}\u00b0, difference ${Math.abs(sunNow.az - t.az_deg).toFixed(1)}\u00b0.`;
+  else if (t && t.az_locked && typeof t.el_deg === 'number' && sunNow.el > 0) txt += ` ${t.sim ? 'Simulated sun' : 'Sun now'}: el ${sunNow.el.toFixed(1)}\u00b0. Tracker elevation ${t.el_deg.toFixed(1)}\u00b0, difference ${Math.abs(sunNow.el - t.el_deg).toFixed(1)}\u00b0.`;
+  else if (t && typeof t.az_deg === 'number' && typeof t.el_deg === 'number' && sunNow.el > 0) {
     const r = Math.PI / 180; const e = Math.acos(Math.min(1, Math.sin(sunNow.el * r) * Math.sin(t.el_deg * r) + Math.cos(sunNow.el * r) * Math.cos(t.el_deg * r) * Math.cos((sunNow.az - t.az_deg) * r))) / r;
     txt += ` Sun now: az ${sunNow.az.toFixed(0)}\u00b0, el ${sunNow.el.toFixed(0)}\u00b0. Pointing error of the tracker: ${e.toFixed(1)}\u00b0.`;
   }
@@ -110,6 +122,6 @@ async function loadDemo() {
   emit('imported'); emit('cleans'); toast(`Demo data loaded (${d.samples.length} samples)`, 'ok'); refreshHistory();
 }
 async function deleteDemo() {
-  const n = await H.deleteWhere('samples', (x) => x.src === 'demo'); await H.deleteWhere('cleans', (x) => x.src === 'demo'); await H.deleteWhere('events', (x) => x.src === 'demo');
+  const n = await H.deleteWhere('samples', (x) => x.src === 'demo' || x.src === 'sim'); await H.deleteWhere('cleans', (x) => x.src === 'demo'); await H.deleteWhere('events', (x) => x.src === 'demo');
   emit('imported'); emit('cleans'); toast(`Demo data deleted (${n} samples)`); refreshHistory();
 }

@@ -1,5 +1,5 @@
 // Map view and GPS movement check (Week 6). Tiles come from OpenStreetMap when online; offline shows a plain grid.
-import { $, state, dev, on, toast, confirmDlg, saveSettings, emit } from './core.js';
+import { $, state, dev, on } from './core.js';
 import { distanceM } from './sun.js';
 
 const TILE = 256;
@@ -15,13 +15,6 @@ const mPerPx = (lat, z) => (156543.03 * Math.cos((lat * Math.PI) / 180)) / 2 ** 
 export function initMap() {
   $('mapIn').onclick = () => { zoom = Math.min(18, zoom + 1); lastSig = ''; renderMap(); };
   $('mapOut').onclick = () => { zoom = Math.max(3, zoom - 1); lastSig = ''; renderMap(); };
-  $('mapSet').onclick = async () => {
-    const t = dev.tel || {};
-    if (!num(t.lat) || !num(t.lon)) return toast('The device is not sending a GPS position', 'bad');
-    if (!(await confirmDlg('Set the installed position?', `Use the device GPS (${t.lat.toFixed(5)}, ${t.lon.toFixed(5)}) as the installed location. Press Publish in Settings afterwards so the device gets it too.`, 'Set'))) return;
-    state.settings.location.lat = +t.lat.toFixed(5); state.settings.location.lon = +t.lon.toFixed(5);
-    saveSettings(); emit('limits'); lastSig = ''; renderMap(); toast('Installed position updated', 'ok');
-  };
   on('render', renderMap);
 }
 
@@ -38,7 +31,7 @@ export function renderMap() {
     for (z = 17; z > 3; z--) if (dist / mPerPx(c.lat, z) < Math.min(W, H) * 0.6) break;
   }
   const sig = [W, z, c.lat.toFixed(5), c.lon.toFixed(5), hasGps ? t.lat.toFixed(5) + t.lon.toFixed(5) : '-', L.lat, L.lon].join('|');
-  $('mapInfo').textContent = !hasGps ? 'No GPS from the device. Showing the installed position.'
+  $('mapInfo').textContent = !hasGps ? 'Installed position of the tracker.'
     : dist > limit ? `MOVED: the device is ${Math.round(dist)} m from the installed position (limit ${limit} m).` : `At the installed position (${Math.round(dist)} m away, limit ${limit} m).`;
   $('mapInfo').className = 'note' + (hasGps && dist > limit ? ' warn' : '');
   if (sig === lastSig) return;

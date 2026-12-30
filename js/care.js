@@ -33,16 +33,16 @@ export function initCare() {
 
 function renderLive() {
   const t = dev.tel || {}; const T = state.settings.thresholds; const cs = controlState();
-  $('wxWind').textContent = num(t.wind_ms) ? t.wind_ms.toFixed(1) : '--';
-  $('wxRain').textContent = t.rain === true ? 'Rain' : t.rain === false ? 'Dry' : '--';
+  $('wxWind').textContent = num(t.wind_ms) ? t.wind_ms.toFixed(1) : '0';
+  $('wxRain').textContent = t.rain === true ? 'Rain' : t.rain === false ? 'Dry' : '0';
   $('wxLimit').textContent = T.wind_stow_ms;
   const stowed = t.mode === 'stow';
-  $('wxStow').textContent = stowed ? 'Stowed (safe position)' : isOnline() ? 'Tracking / normal' : '--';
+  $('wxStow').textContent = stowed ? 'Stowed (safe position)' : isOnline() ? 'Normal' : '--';
   $('wxStow').className = stowed ? 'offline' : '';
   $('stowBtn').disabled = !(cs.modeOk && !stowed); $('resumeBtn').disabled = !(cs.modeOk && stowed);
-  const st = t.cleaning || (isOnline() ? 'idle' : '--');
-  $('clState').textContent = st; $('clWater').textContent = num(t.water_pct) ? t.water_pct + ' %' : '--';
-  $('clStart').disabled = !(cs.modeOk && st !== 'running'); $('clStop').disabled = !(link_ok() && st === 'running');
+  const fitted = t.cleaning !== undefined; const st = t.cleaning || 'Off'; $('clNote').hidden = fitted;
+  $('clState').textContent = st; $('clWater').textContent = (num(t.water_pct) ? t.water_pct : 0) + ' %';
+  $('clStart').disabled = !(fitted && cs.modeOk && st !== 'running'); $('clStop').disabled = !(link_ok() && st === 'running');
 }
 const link_ok = () => isOnline() && !state.readOnly && !state.locked;
 
@@ -97,8 +97,8 @@ export async function refreshSoiling() {
     $('soilSR').className = so.current < thr ? 'offline' : so.current < thr + 0.02 ? 'warnc' : 'online';
     $('soilNote').textContent = `Baseline efficiency ${(so.baseline * 100).toFixed(1)} % of rated. ` + (so.slope !== null ? `Trend ${(so.slope * 100).toFixed(2)} % per day.` : 'Trend needs 3 days after a cleaning.');
   } else {
-    $('soilSR').textContent = '--'; $('soilSR').className = '';
-    $('soilNote').textContent = 'Needs at least 2 sunny days of data after the last cleaning, with the irradiance reading. Load demo data in Charts to try it.';
+    $('soilSR').textContent = '0'; $('soilSR').className = '';
+    $('soilNote').textContent = 'Not measured yet: it needs an irradiance sensor.';
   }
   $('soilLast').textContent = last ? `${fmtD(last)} (${cleans[cleans.length - 1].src})` : 'none logged';
   $('soilSched').textContent = sched ? fmtD(sched) : 'log a cleaning first';

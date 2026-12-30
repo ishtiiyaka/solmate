@@ -1,5 +1,5 @@
 // Event log, alert detection, in-app alerts and notifications (Week 6).
-import { $, state, dev, on, emit, toast, isOnline, confirmDlg, download } from './core.js';
+import { $, state, dev, on, emit, toast, isOnline, confirmDlg, download, faultText } from './core.js';
 import * as H from './history.js';
 import * as S from './store.js';
 import { toCSV } from './analysis.js';
@@ -70,7 +70,7 @@ function derive(t) {
   if (prev) {
     if (t.estop !== prev.estop) logEvent(t.estop ? { type: 'estop', sev: 'crit', msg: 'Emergency stop is active' } : { type: 'estop', sev: 'info', msg: 'Emergency stop released' });
     if (t.mode !== prev.mode) {
-      if (t.mode === 'fault') logEvent({ type: TYPES[t.fault] ? t.fault : 'fault', sev: 'crit', msg: `Fault: ${t.fault || 'unknown'}. The tracker stopped` });
+      if (t.mode === 'fault') logEvent({ type: TYPES[t.fault] ? t.fault : 'fault', sev: 'crit', msg: faultText(t.fault) });
       else if (t.mode === 'stow') logEvent({ type: 'wind_stow', sev: 'warn', msg: 'Tracker moved to the safe (stow) position' });
       else logEvent({ type: 'mode', sev: 'info', msg: `Mode changed to ${t.mode}` });
     }
@@ -82,7 +82,9 @@ function derive(t) {
       H.addClean({ ts: Date.now(), src: 'device', dur, ok }).then(() => emit('cleans'));
     }
   }
-  prev = { estop: t.estop, mode: t.mode, cleaning: t.cleaning };
+  if (prev && t.sim !== prev.sim && t.sim !== undefined) logEvent({ type: 'mode', sev: 'info', msg: t.sim ? 'Sun simulation started' : 'Back to real sun time' });
+  if (prev && prev.homed && t.homed === false) logEvent({ type: 'fault', sev: 'warn', msg: 'The motor board restarted. Set the start point again' });
+  prev = { estop: t.estop, mode: t.mode, cleaning: t.cleaning, sim: t.sim, homed: t.homed };
 
   cond('mismatch', num(t.imu_pitch_deg) && num(t.el_deg) && Math.abs(t.imu_pitch_deg - t.el_deg) > T.mismatch_deg,
     { type: 'mismatch', msg: `IMU and elevation differ by ${num(t.imu_pitch_deg) ? Math.abs(t.imu_pitch_deg - t.el_deg).toFixed(1) : '?'} degrees` },

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SolMate tracker simulator (Weeks 1-10).
+"""SolMate tracker simulator (for testing only; the app uses it only when opened with ?sim=1).
 
 Pretends to be the real device so the app can be built and tested without hardware.
   * MQTT    : publishes telemetry/status/event, listens to cmd/#, settings/set, sim/inject
@@ -8,8 +8,9 @@ Pretends to be the real device so the app can be built and tested without hardwa
               Same messages, wrapped as {"topic": "...", "payload": ...}
 
 Usage (from the project folder, venv active):
-    python sim\\simulator.py                       # local Mosquitto on localhost:1883
-    python sim\\simulator.py --demo                # fast "day" so you can watch tracking
+    python sim\\simulator.py                       # like the Demo 1 hardware: M2 only (--m1 for M1 only), start point needed
+    python sim\\simulator.py --full                # the complete future device: both motors, all sensors, cleaning
+    python sim\\simulator.py --demo                # --full with a fast "day" so you can watch tracking
     python sim\\simulator.py --host xxxx.s1.hivemq.cloud --port 8883 --tls --user U --password P
 Stop with Ctrl+C (publishes "offline" first).
 """
@@ -36,6 +37,26 @@ TICK = 0.1
 
 def clamp(v, lo, hi):
     return max(lo, min(hi, v))
+
+
+def sun_position(ts, lat, lon):
+    """Azimuth and elevation of the sun (NOAA formulas, about 0.2 degree)."""
+    r, d = math.radians, math.degrees
+    t = (ts / 86400 + 2440587.5 - 2451545) / 36525
+    l0 = (280.46646 + 36000.76983 * t) % 360
+    m = r(357.52911 + 35999.05029 * t)
+    e = 0.016708634 - 0.000042037 * t
+    lam = r(l0 + math.sin(m) * (1.914602 - 0.004817 * t) + math.sin(2 * m) * 0.019993 - 0.00569)
+    eps = r(23.43929 - 0.0130042 * t)
+    dec = math.asin(math.sin(eps) * math.sin(lam))
+    y, l2 = math.tan(eps / 2) ** 2, 2 * r(l0)
+    eq = 4 * d(y * math.sin(l2) - 2 * e * math.sin(m) + 4 * e * y * math.sin(m) * math.cos(l2)
+               - 0.5 * y * y * math.sin(2 * l2) - 1.25 * e * e * math.sin(2 * m))
+    ha = r(((ts % 86400) / 60 + eq + 4 * lon) % 1440 / 4 - 180)
+    la = r(lat)
+    el = math.asin(math.sin(la) * math.sin(dec) + math.cos(la) * math.cos(dec) * math.cos(ha))
+    az = math.atan2(math.sin(ha), math.cos(ha) * math.sin(la) - math.tan(dec) * math.cos(la))
+    return (d(az) + 180) % 360, d(el)
 
 
 class Tracker:
@@ -479,6 +500,188 @@ class Tracker:
             print("Local client left")
 
 
+class Demo1Tracker(Tracker):
+    """Behaves like the Demo 1 hardware (firmware/): one motor (M2 elevation, or M1 azimuth with --m1), start point needed, no extra sensors."""
+    PULSES_PER_MM = 581.8
+
+    def __init__(self, args):
+        super().__init__(args)
+        self.axis = "az" if args.m1 else "el"
+        self.homed = False
+        self.travel = 200.0
+        self.pos = 0.0               # mm
+        self.tgt = 0.0
+        self.pps = 600
+        self.jog_dir, self.jog_setup = 0, False
+        self.time_ok = False
+        self.sim = None              # (epoch at start, monotonic at start, speed)
+        self.refresh()
+
+    def span(self):
+        lim = self.settings["limits"]
+        return lim[self.axis + "_min"], lim[self.axis + "_max"]
+
+    def refresh(self):
+        a0, a1 = self.span()
+        self.ang = a0 + self.pos / self.travel * (a1 - a0)
+        self.ang_t = a0 + self.tgt / self.travel * (a1 - a0)
+
+    def sun_ts(self):
+        return self.sim[0] + (time.monotonic() - self.sim[1]) * self.sim[2] if self.sim else time.time()
+
+    def sun_now(self):
+        loc = self.settings.get("location") or {}
+        return sun_position(self.sun_ts(), loc.get("lat", self.lat), loc.get("lon", self.lon))
+
+    def mm_for(self, ang):
+        a0, a1 = self.span()
+        return clamp((ang - a0) / (a1 - a0), 0, 1) * self.travel
+
+    def halt(self):
+        self.jog_dir, self.tgt = 0, self.pos
+
+    def on_cmd(self, sub, p):
+        p = p if isinstance(p, dict) else {}
+        cid = p.get("id")
+        if sub in ("sim/inject", "settings/set"):
+            return super().on_cmd(sub, p)
+        if sub != "cmd/jog":
+            print(f"< {sub} {p}")
+        why = self.handle(sub, p)
+        if sub != "cmd/jog" or why:
+            self.ack(cid, not why, why)
+        if sub != "cmd/jog":
+            self.refresh()
+            self.send_telemetry()
+
+    def handle(self, sub, p):                     # returns None (ok) or the reason of the refusal
+        if sub == "cmd/ping":
+            return None
+        if sub == "cmd/time":
+            self.time_ok = True
+            return None
+        if sub == "cmd/estop":
+            self.estop = bool(p.get("estop", True))
+            if self.estop:
+                self.mode = "manual"
+                self.halt()
+            return None
+        if sub == "cmd/stop":
+            self.mode, self.stowed = "manual", False
+            self.halt()
+            return None
+        if self.fault:
+            return "stm32_silent"
+        if sub == "cmd/sim":
+            if not p.get("on"):
+                self.sim = None
+            elif not 0 <= float(p.get("speed", 1)) <= 3600 or float(p.get("epoch", 0)) < 946684800:
+                return "bad_args"
+            else:
+                self.sim = (float(p["epoch"]), time.monotonic(), float(p["speed"]))
+            return None
+        if sub == "cmd/speed":
+            if not 100 <= float(p.get("pps", 0)) <= 1500:
+                return "bad_args"
+            self.pps = int(p["pps"])
+            return None
+        if self.estop:
+            return "estop"
+        if sub == "cmd/mode":
+            if p.get("mode") == "manual":
+                self.mode, self.stowed = "manual", False
+                self.halt()
+                return None
+            if p.get("mode") != "auto":
+                return "bad_mode"
+            if not self.homed:
+                return "set_start_first"
+            if not self.time_ok and not self.sim:
+                return "time_not_set"
+            self.mode, self.stowed = "auto", False
+            return None
+        if sub == "cmd/stow":
+            if not self.homed:
+                return "set_start_first"
+            self.mode, self.stowed, self.tgt = "manual", True, 0.0
+            return None
+        if sub not in ("cmd/jog", "cmd/goto", "cmd/home"):
+            return "unknown_cmd"
+        if self.stowed:
+            return "stowed"
+        if self.mode == "auto":
+            return "not_manual"
+        other = "el" if self.axis == "az" else "az"
+        if p.get("axis") == other or other in p:
+            return "m2_locked" if other == "el" else "m1_locked"
+        if sub == "cmd/jog":
+            d, setup = int(p.get("dir", 0)), bool(p.get("setup"))
+            if not setup and not self.homed:
+                return "set_start_first"
+            self.jog_dir, self.jog_setup, self.last_hb = d, setup, time.time()
+            if d == 0:
+                self.halt()
+            return None
+        if sub == "cmd/home":
+            if self.moving:
+                return "busy"
+            if p.get("what") == "end":
+                if not self.homed:
+                    return "set_start_first"
+                if self.pos < 20:
+                    return "too_close"
+                self.travel = self.pos
+            else:
+                self.pos, self.tgt, self.homed = 0.0, 0.0, True
+            return None
+        a0, a1 = self.span()
+        if not self.homed:
+            return "set_start_first"
+        if not a0 <= float(p.get(self.axis, -1)) <= a1:
+            return "out_of_limits"
+        self.tgt = self.mm_for(float(p[self.axis]))
+        return None
+
+    def slow_checks(self):
+        pass                                      # no wind, water or cleaning hardware
+
+    def step(self, dt):
+        if self.jog_dir and time.time() - self.last_hb > HEARTBEAT_TIMEOUT:
+            self.halt()
+        before = self.pos
+        if not self.estop and not self.fault:
+            v = min(self.pps, 300) if self.jog_dir and self.jog_setup else self.pps
+            d = v / self.PULSES_PER_MM * dt
+            if self.jog_dir:
+                self.pos += self.jog_dir * d
+                if not self.jog_setup:
+                    self.pos = clamp(self.pos, 0, self.travel)
+                self.tgt = self.pos
+            else:
+                if self.mode == "auto":
+                    az, el = self.sun_now()
+                    want = 0.0 if el <= 0 else self.mm_for(az if self.axis == "az" else el)
+                    if abs(want - self.tgt) >= 0.5:
+                        self.tgt = want
+                self.pos += clamp(self.tgt - self.pos, -d, d)
+        self.moving = abs(self.pos - before) > 1e-6
+        self.refresh()
+
+    def send_telemetry(self):
+        az, el = self.sun_now()
+        up = max(0.0, math.sin(math.radians(max(el, 0))))
+        off = abs((az if self.axis == "az" else el) - self.ang)
+        power = 310 * up * max(0.0, math.cos(math.radians(min(90, off)))) * random.uniform(0.98, 1.02)
+        t = {"source": "simulator", "ts": int(time.time()), "rev": self.settings["rev"], "estop": self.estop, "fault": self.fault,
+             "mode": "fault" if self.fault else "stow" if self.stowed else self.mode, "moving": self.moving,
+             "homed": self.homed, "calibrated": self.homed, self.axis + "_deg": round(self.ang, 1), self.axis + "_target": round(self.ang_t, 1), ("el" if self.axis == "az" else "az") + "_locked": True,
+             "speed_pps": self.pps, "travel_mm": round(self.travel, 1), "pos_mm": round(self.pos, 1), "time_ok": self.time_ok,
+             "sim": bool(self.sim), "sim_speed": self.sim[2] if self.sim else 1, "sun_ts": int(self.sun_ts()), "sun_az": round(az, 1), "sun_el": round(el, 1),
+             "power_ok": True, "voltage_v": 37.0, "current_a": round(power / 37, 2), "power_w": round(power, 1)}
+        self.last_telemetry, self.last_tel = t, time.time()
+        self.pub("telemetry", t)
+
+
 def main():
     ap = argparse.ArgumentParser(description="SolMate tracker simulator")
     ap.add_argument("--host", default="localhost")
@@ -489,10 +692,12 @@ def main():
     ap.add_argument("--prefix", default="solmate/unit1")
     ap.add_argument("--ws-port", type=int, default=8081)
     ap.add_argument("--no-ws", action="store_true", help="disable the local direct WebSocket")
+    ap.add_argument("--m1", action="store_true", help="Demo 1 hardware with M1 (azimuth) on instead of M2 (elevation)")
+    ap.add_argument("--full", action="store_true", help="the complete future device (both motors, all sensors, cleaning) instead of the Demo 1 hardware")
     ap.add_argument("--demo", action="store_true", help="fast daylight clock for watching tracking")
     args = ap.parse_args()
     try:
-        asyncio.run(Tracker(args).run())
+        asyncio.run((Tracker if args.full or args.demo else Demo1Tracker)(args).run())
     except KeyboardInterrupt:
         print("\nStopped.")
 

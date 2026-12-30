@@ -1,12 +1,14 @@
 // SolMate app entry point (v1.0): dashboard, control, presets, then the feature modules.
 import { $, link, state, dev, on, controlState, isOnline, command, stopAll, emergencyStop, resetEstop,
-  attachJog, gotoWithConfirm, confirmDlg, toast, stowNow, resumeTracking } from './core.js';
+  attachJog, gotoWithConfirm, confirmDlg, toast, stowNow, resumeTracking, faultText, elLocked, azLocked } from './core.js';
 import * as S from './store.js';
 import * as H from './history.js';
 import { initSettings, refreshSettingsUI } from './settings.js';
 import { initWizard } from './wizard.js';
 import { initHistoryView, refreshHistory } from './historyview.js';
 import { initEvents } from './events.js';
+import { initSunTime } from './suntime.js';
+import { useMyLocation, placeText } from './place.js';
 import { initMap } from './mapview.js';
 import { initCare } from './care.js';
 import { initDiag } from './diag.js';
@@ -36,9 +38,15 @@ function ago(ms) {
 function renderDashboard() {
   const t = dev.tel || {};
   set('power', t.power_w); set('voltage', t.voltage_v); set('current', t.current_a);
-  set('az', t.az_deg); set('el', t.el_deg); set('imu', t.imu_pitch_deg);
-  set('mode', t.estop ? 'E-STOP' : t.mode); set('temp', t.temp_c);
-  set('fixedw', t.fixed_power_w); set('irr', t.irradiance_wm2); set('wind', t.wind_ms); set('water', t.water_pct);
+  set('az', t.az_locked ? 'M1 locked' : t.homed === false ? null : t.az_deg);      // before the start point is set the angle is unknown, so none is shown
+  set('el', t.el_locked ? 'M2 locked' : t.homed === false ? null : t.el_deg);
+  $('elUnit').hidden = !!t.el_locked; $('el').classList.toggle('lockedtxt', !!t.el_locked);
+  $('azUnit').hidden = !!t.az_locked; $('az').classList.toggle('lockedtxt', !!t.az_locked); $('compass').classList.toggle('off', !!t.az_locked);
+  set('mode', t.estop ? 'E-STOP' : t.mode);
+  // sensors that are not on the tracker yet: shown as 0 and marked "not fitted". The 0 is never stored or used for alerts.
+  [['fixedw', t.fixed_power_w], ['irr', t.irradiance_wm2], ['wind', t.wind_ms], ['water', t.water_pct]].forEach(([id, v]) => { set(id, num(v) ? v : 0); $(id + 'Note').hidden = num(v); });
+  $('powerNote').classList.toggle('hidden', !(isOnline() && t.power_ok === false));
+  $('powerNote').textContent = 'Current sensor not detected. Power is not measured.';
   $('badge').classList.toggle('hidden', t.source !== 'simulator');
 
   $('broker').textContent = link.statusText('cloud');
@@ -65,11 +73,12 @@ function renderBanner() {
   let level = null; let text = ''; let btn = null;
   if (link.cloud.state === 'auth' && !link.route) { level = 'bad'; text = 'Cloud login refused. Check the username and password in Settings.'; }
   else if (live && t.estop) { level = 'bad'; text = 'EMERGENCY STOP ACTIVE'; btn = ['Reset', resetEstop]; }
-  else if (live && t.mode === 'fault') { level = 'bad'; text = `FAULT: ${t.fault || 'unknown'}`; }
+  else if (live && t.mode === 'fault') { level = 'bad'; text = faultText(t.fault); }
   else if (live && t.mode === 'local') { level = 'warn'; text = 'LOCAL CONTROL: app controls are disabled'; }
-  else if (live && t.mode === 'stow') { level = 'warn'; text = 'STOWED: safe position (storm mode)'; btn = ['Resume', resumeTracking]; }
+  else if (live && t.mode === 'stow') { level = 'warn'; text = 'STOWED at the start end'; btn = ['Resume', resumeTracking]; }
   else if (!link.route) { level = 'bad'; text = state.readOnly || state.locked ? 'Offline view: showing the last known values' : 'No connection'; }
   else if (!isOnline()) { level = 'warn'; text = 'Device offline: showing last known values'; }
+  else if (t.sim) { level = 'info'; text = t.sim_speed > 0 ? `SIMULATED SUN TIME, ${t.sim_speed}x` : 'SIMULATED SUN TIME, paused'; }
   else if (state.readOnly) { level = 'info'; text = 'Read-only mode: controls are disabled'; }
   b.className = 'banner ' + (level || 'hidden');
   b.textContent = text;
@@ -86,8 +95,8 @@ function applyLimitsToSliders() {
   $('azTgtTxt').textContent = azS.value; $('elTgtTxt').textContent = elS.value;
 }
 function useCurrent() {
-  const t = dev.tel; if (!t || !num(t.az_deg)) return;
-  azS.value = t.az_deg; elS.value = t.el_deg;
+  const t = dev.tel; if (!t) return;
+  if (num(t.az_deg)) azS.value = t.az_deg; if (num(t.el_deg)) elS.value = t.el_deg;
   $('azTgtTxt').textContent = azS.value; $('elTgtTxt').textContent = elS.value;
   sliderTouched = false;
 }
@@ -116,6 +125,10 @@ function renderControl() {
   $('modeNote').textContent = cs.why;
   $('modeNote').className = 'note' + (cs.level === 'bad' ? ' warn' : '');
   document.querySelectorAll('#manualPanel .jogbtn, #goBtn, #curBtn, #azSlider, #elSlider').forEach((el) => { el.disabled = !cs.manual; });
+  if (elLocked()) document.querySelectorAll('#manualPanel .jogbtn[data-axis="el"], #elSlider').forEach((el) => { el.disabled = true; });
+  if (azLocked()) document.querySelectorAll('#manualPanel .jogbtn[data-axis="az"], #azSlider').forEach((el) => { el.disabled = true; });
+  $('azLockNote').textContent = azLocked() ? '(M1 locked)' : '';
+  $('elLockNote').textContent = elLocked() ? '(M2 locked)' : '';
   $('stopBtn').disabled = !link.route;
   document.querySelectorAll('#presetList .go').forEach((b) => { b.disabled = !cs.manual; });
   const stowed = t.mode === 'stow';
@@ -175,7 +188,9 @@ initSettings();
 initWizard();
 initHistoryView();
 await initEvents();
+initSunTime();
 initMap();
+$('mapSet').onclick = $('gpsBtn').onclick = useMyLocation; on('limits', placeText); placeText();
 initCare();
 initDiag();
 initSecurityPanel();

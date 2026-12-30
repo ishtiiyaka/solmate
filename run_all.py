@@ -2,6 +2,7 @@
 
 Starts: Mosquitto broker, simulator, web server (port 8000), then opens the browser.
 Press Ctrl+C to stop everything.
+THIS IS FOR TESTING WITHOUT HARDWARE. For the real tracker use serve.bat or the GitHub Pages address.
 Option: python run_all.py --demo   (simulator uses a fast daylight clock: 1 hour = 20 s)
 """
 import os
@@ -43,8 +44,8 @@ try:
     # --bind 0.0.0.0 lets a phone on the same Wi-Fi open http://<laptop-ip>:8000 (Week 2 onward)
     start("web", [sys.executable, "-m", "http.server", "8000", "--bind", "0.0.0.0"])
     time.sleep(1)
-    webbrowser.open("http://localhost:8000")
-    print("\nRunning. Dashboard: http://localhost:8000   (Ctrl+C to stop all)\n")
+    webbrowser.open("http://localhost:8000/?sim=1")
+    print("\nRunning. Simulator dashboard: http://localhost:8000/?sim=1   (Ctrl+C to stop all)\n")
 
     while True:
         time.sleep(1)

@@ -18,6 +18,20 @@ New in v2.0 are marked **(new)**. Every new telemetry field is optional: the app
 | `settings/applied` | 1 / **retained** | `{rev, ok, reason?, ts}` after `settings/set`. |
 | `calib/state` | 0 / retained | `{active, marks:{az_min,az_max,el_min,el_max}, imu_offset, calibrated, hard, az_deg, el_deg}` |
 
+### Demo 1 additions (v2.1)
+Telemetry from `firmware/esp32_bridge` also has: `homed` (start point set; false after every STM32 power-up), `az_locked:true` (M1 switched off, then `az_deg` and `az_target` are left out), `el_locked:true` (M2 switched off, the same for elevation), `speed_pps`, `travel_mm` and `pos_mm` (of M1, or of M2 when M1 is locked), `time_ok`, `sim` (simulated sun time on), `sim_speed` (0 = paused), `sun_ts` (the time used for the sun), `sun_az`, `sun_el`, `power_ok` (false = current sensor not detected, then `current_a` and `power_w` are left out). `fault` is `null` or a reason such as `"stm32_silent"`.
+
+| Topic | Payload | Device rule |
+|---|---|---|
+| `cmd/time` | `{epoch, tz_offset_min, id}` | Clock from the phone, sent on every connection and every 10 minutes. |
+| `cmd/sim` | `{on:true, epoch, speed, id}` or `{on:false, id}` | Simulated sun time. `speed` 0 to 3600, 0 = paused. The real clock keeps running. |
+| `cmd/speed` | `{pps, id}` | Motor speed, 100 to 1500 pulses/s. |
+| `cmd/home` | `{axis:"az"\|"el", what:"start"\|"end", id}` | The present position is the start (0 mm) or the far end of the rail. |
+| `cmd/jog` | adds `setup:true` | Slow jog that ignores the travel limits. For reaching the start point. |
+| `cmd/goto` | `az` or `el` may be left out | Rejected with `m1_locked` or `m2_locked` when the angle of a locked motor is sent. Nothing moves then. |
+
+New rejection reasons: `set_start_first`, `time_not_set`, `m1_locked`, `m2_locked`, `stm32_silent` (no confirmation from the motor board), `too_close`. A command is acknowledged only after the STM32 itself has answered.
+
 ## App -> device
 | Topic | QoS / retain | Payload | Device rule |
 |---|---|---|---|
